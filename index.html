@@ -1,0 +1,61 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Amir Food &amp; Beverages</title>
+<style>body{font:15px system-ui;margin:auto;max-width:760px;padding:12px}input,select,button{font:inherit;padding:9px;margin:3px 0;box-sizing:border-box}input.w,select.w{width:100%}button{background:#14633f;color:#fff;border:0;border-radius:6px}.c{border:1px solid #ccc;border-radius:8px;padding:10px;margin:8px 0}table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:5px;text-align:left}img{max-width:160px}@media print{.no{display:none}}</style>
+<h2>Amir Food &amp; Beverages</h2><div id="nav" class="no"></div><main id="m"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db=supabase.createClient('https://tjeyqguhjxwkesyuzcbf.supabase.co','sb_publishable_ZpYygPyrymTHGsN1La9KHw_EAjqT_Uf');
+const $=s=>document.querySelector(s),m=$('#m');
+const h=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const run=async q=>{const{data,error}=await q;if(error){alert(error.message);throw error}return data};
+const label=v=>h(v.products.name+(v.size_ml?' '+v.size_ml+' ml':'')+' ('+v.unit_code+')');
+const variants=()=>run(db.from('product_variants').select('id,size_ml,unit_code,products(name),variant_prices(price,valid_from)').eq('is_active',true).order('id'));
+const rate=v=>v.variant_prices.sort((a,b)=>b.valid_from.localeCompare(a.valid_from))[0]?.price??'';
+const Q='*,shops(*),app_users!taker_id(full_name),deliveries(*),invoices(id),sales_order_items(*,product_variants(size_ml,unit_code,products(name)))';
+const total=o=>o.sales_order_items.reduce((t,i)=>t+i.quantity*i.unit_price,0).toFixed(2);
+let me;
+function login(){$('#nav').innerHTML='';m.innerHTML='<input class=w id=u placeholder=Username autocapitalize=none><input class=w id=p type=password placeholder=PIN><button id=go>Log in</button>';
+$('#go').onclick=async()=>{await run(db.auth.signInWithPassword({email:$('#u').value.trim().toLowerCase()+'@amirfood.app',password:$('#p').value}));start()}}
+async function start(){const{data:{session}}=await db.auth.getSession();if(!session)return login();
+me=(await run(db.from('app_users').select('*').eq('id',session.user.id)))[0];
+if(!me?.is_active){await db.auth.signOut();alert('Account not active');return login()}
+const tabs={admin:{Orders:admin,Rates:rates},order_taker:{'New order':form,'My orders':list},delivery:{Deliveries:list}}[me.role_code];
+$('#nav').innerHTML='';for(const[n,f]of Object.entries({...tabs,'Log out':async()=>{await db.auth.signOut();login()}})){const b=document.createElement('button');b.textContent=n;b.onclick=f;$('#nav').append(b,' ')}
+Object.values(tabs)[0]()}
+async function form(){const vs=await variants();let ref=crypto.randomUUID(),pos;
+m.innerHTML=`<input class=w id=s placeholder="Shop name"><input class=w id=k placeholder="Shopkeeper name"><input class=w id=ph placeholder="Phone (optional)"><input class=w id=f placeholder="Search product">
+<table>${vs.map(v=>`<tr class=r><td>${label(v)}</td><td><input type=number min=0 step=any data-v=${v.id} style=width:80px></td></tr>`).join('')}</table>
+<p>Selfie <input type=file id=img accept=image/* capture=user></p><button id=g>Get GPS location</button> <span id=gs></span><p><button id=send>Submit order</button>`;
+$('#f').oninput=e=>document.querySelectorAll('.r').forEach(r=>r.hidden=!r.textContent.toLowerCase().includes(e.target.value.toLowerCase()));
+$('#g').onclick=()=>navigator.geolocation.getCurrentPosition(p=>{pos=p.coords;$('#gs').textContent='Location saved'},e=>alert(e.message),{enableHighAccuracy:true});
+$('#send').onclick=async e=>{const items=[...document.querySelectorAll('[data-v]')].filter(i=>+i.value>0).map(i=>({v:+i.dataset.v,q:+i.value})),file=$('#img').files[0],s=$('#s').value.trim(),k=$('#k').value.trim();
+if(!s||!k||!items.length||!file||!pos)return alert('Add shop, shopkeeper, items, selfie and location');
+if(!confirm('Submit '+items.length+' item(s) for '+s+'?'))return;
+e.target.disabled=true;try{const path=me.id+'/'+ref;const up=await db.storage.from('selfies').upload(path,file);
+if(up.error&&!/exists/i.test(up.error.message)){alert(up.error.message);return}
+await run(db.rpc('submit_order',{p_ref:ref,p_shop:s,p_keeper:k,p_phone:$('#ph').value,p_selfie:path,p_lat:pos.latitude,p_lng:pos.longitude,p_items:items}));alert('Order sent');form()}finally{e.target.disabled=false}}}
+async function list(){const os=await run(db.from('sales_orders').select(Q).order('id',{ascending:false}).limit(100));
+m.innerHTML=os.map(o=>`<div class=c><b>#${o.id} ${h(o.shops.name)}</b> · ${o.status}${o.deliveries?.delivered_at?' · delivered':''}<br>${h(o.shops.shopkeeper_name)} ${h(o.shops.phone)}<br>${o.sales_order_items.map(i=>label(i.product_variants)+' × '+i.quantity).join('<br>')}<br>Total: ${total(o)}<br><a href="https://maps.google.com/?q=${o.latitude},${o.longitude}">Map</a>
+${me.role_code=='delivery'&&o.status=='confirmed'&&!o.deliveries.delivered_at?`<button data-d=${o.id}>Mark delivered</button>`:''}</div>`).join('')||'No orders yet';
+m.querySelectorAll('[data-d]').forEach(b=>b.onclick=async()=>{if(confirm('Delivered?')){await run(db.from('deliveries').update({delivered_at:new Date().toISOString()}).eq('order_id',b.dataset.d));list()}})}
+async function admin(day){day=typeof day=='string'?day:new Date().toLocaleDateString('en-CA');
+const from=new Date(day+'T00:00'),to=new Date(+from+864e5);
+const os=await run(db.from('sales_orders').select(Q).gte('created_at',from.toISOString()).lt('created_at',to.toISOString()).order('id',{ascending:false}));
+m.innerHTML=`<input type=date id=day value=${day}><table><tr><th>#<th>Shop<th>Taker<th>Total<th>Status</tr>${os.map((o,n)=>`<tr data-n=${n}><td>${o.id}<td><a href=#>${h(o.shops.name)}</a><td>${h(o.app_users?.full_name)}<td>${total(o)}<td>${o.status}`).join('')}</table>`;
+$('#day').onchange=e=>admin(e.target.value);m.querySelectorAll('[data-n]').forEach(r=>r.onclick=e=>{e.preventDefault();invoice(os[r.dataset.n],day)})}
+async function invoice(o,day){const img=(await db.storage.from('selfies').createSignedUrl(o.selfie_path,600)).data?.signedUrl,ds=await run(db.from('app_users').select('id,full_name').eq('role_code','delivery').eq('is_active',true)),p=o.status=='pending';
+m.innerHTML=`<h3>${o.invoices?'Invoice '+o.invoices.id:'Order '+o.id} (${o.status})</h3><p>${new Date(o.created_at).toLocaleString()}<br>${h(o.shops.name)}, ${h(o.shops.shopkeeper_name)} ${h(o.shops.phone)}<br>Taker: ${h(o.app_users?.full_name)}
+<table><tr><th>Item<th>Qty<th>Rate<th>Amount</tr>${o.sales_order_items.map(i=>`<tr><td>${label(i.product_variants)}<td>${i.quantity}<td>${p?`<input type=number min=0 step=any style=width:90px data-i=${i.id} value="${i.unit_price??''}">`:i.unit_price}<td>${(i.quantity*i.unit_price).toFixed(2)}`).join('')}</table><h3>Total: ${total(o)}</h3>
+${img?`<img src="${h(img)}">`:''}<p><a href="https://maps.google.com/?q=${o.latitude},${o.longitude}">Map</a><p>Signature: ______________
+<div class=no><select id=dp><option value="">Delivery person</option>${ds.map(d=>`<option value=${d.id} ${o.deliveries?.delivery_person_id==d.id?'selected':''}>${h(d.full_name)}</option>`).join('')}</select>
+<button id=as>Assign</button> ${p?'<button id=ok>Confirm</button> ':''}${o.status!='cancelled'?'<button id=no>Cancel order</button> ':''}<button onclick=print()>Print</button> <button id=back>Back</button></div>`;
+const back=()=>admin(day),set=async s=>{await run(db.from('sales_orders').update({status:s}).eq('id',o.id));back()};
+$('#back').onclick=back;
+m.querySelectorAll('[data-i]').forEach(x=>x.onchange=async()=>{await run(db.from('sales_order_items').update({unit_price:x.value||null}).eq('id',x.dataset.i));o.sales_order_items.find(i=>i.id==x.dataset.i).unit_price=x.value||null;invoice(o,day)});
+$('#as').onclick=async()=>{const id=$('#dp').value;if(!id)return;const d={delivery_person_id:id,assigned_at:new Date().toISOString()};
+await run(o.deliveries?db.from('deliveries').update(d).eq('order_id',o.id):db.from('deliveries').insert({...d,order_id:o.id}));o.deliveries={...o.deliveries,...d};alert('Assigned')};
+if(p)$('#ok').onclick=()=>set('confirmed');if(o.status!='cancelled')$('#no').onclick=()=>confirm('Cancel this order?')&&set('cancelled')}
+async function rates(){const vs=await variants();m.innerHTML='<table>'+vs.map(v=>`<tr><td>${label(v)}<td><input type=number min=0 step=any data-v=${v.id} value="${rate(v)}" style=width:100px>`).join('')+'</table>';
+m.querySelectorAll('[data-v]').forEach(x=>x.onchange=async()=>{if(x.value!==''){await run(db.from('variant_prices').insert({variant_id:+x.dataset.v,price:+x.value}));x.style.background='#cfc'}})}
+start();
+</script>
